@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 油猴脚本冒烟测试
  * 目的：在没有浏览器的环境里验证构建产物能完成初始化，
  *      并且"吸收视频 → 判定 → 导出"这条主链路真的跑得通。
@@ -142,7 +142,7 @@ describe('构建产物冒烟测试', () => {
   test('脚本能在最小 DOM 环境中完成初始化', () => {
     const ctx = loadScript();
     assert.ok(ctx.__BRB__, '应挂载 window.__BRB__ 调试入口');
-    assert.equal(ctx.__BRB__.version, '1.0.0');
+    assert.equal(ctx.__BRB__.version, '1.0.1');
     assert.ok(ctx.__BRB__.state, '应完成 state 初始化');
     assert.equal(ctx.__BRB__.state.settings.enabled, true);
   });

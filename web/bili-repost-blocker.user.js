@@ -1,10 +1,16 @@
 // ==UserScript==
 // @name         B站搬运号自动屏蔽
-// @namespace    https://github.com/local/bili-repost-blocker
-// @version      1.0.0
+// @namespace    https://github.com/Vanwaals123/bili-repost-blocker
+// @version      1.0.1
 // @description  自动识别并屏蔽专门搬运抖音/快手/小红书/知乎/贴吧内容的 UP 主；支持导出名单给 BiliPai 使用
-// @author       local
+// @author       Vanwaals123
+// @homepageURL  https://github.com/Vanwaals123/bili-repost-blocker
+// @supportURL   https://github.com/Vanwaals123/bili-repost-blocker/issues
+// @downloadURL  https://raw.githubusercontent.com/Vanwaals123/bili-repost-blocker/main/web/bili-repost-blocker.user.js
+// @updateURL    https://raw.githubusercontent.com/Vanwaals123/bili-repost-blocker/main/web/bili-repost-blocker.user.js
+// @icon         https://www.bilibili.com/favicon.ico
 // @match        *://www.bilibili.com/*
+// @match        *://bilibili.com/*
 // @match        *://space.bilibili.com/*
 // @match        *://search.bilibili.com/*
 // @match        *://t.bilibili.com/*
@@ -15,7 +21,7 @@
 
 // 本文件由 tools/build.mjs 自动生成，请勿直接编辑。
 // 源文件：shared/detector.mjs + web/app.js
-// 构建时间：2026-12-08T07:11:44.682Z
+// 构建时间：2026-12-08T07:23:06.808Z
 
 
 /* global analyzeVideo, analyzeProfile, decide, normalizeVideo, clockToSec, stripHtml, mergeSettings, DEFAULT_SETTINGS */
@@ -556,8 +562,22 @@ const WORDLISTS = {
    * ================================================================== */
 
   const LS_KEY = 'brb:v1';
-  const VERSION = '1.0.0';
+  const VERSION = '1.0.1';
   const OWN = 'brb';
+
+  /* 早期标记：document-start 一进来就写，用来判断脚本到底有没有被注入。
+     如果控制台里 __BRB__ 是 undefined，说明脚本压根没运行（多半是管理器权限或
+     URL 匹配问题），而不是识别逻辑出错。 */
+  try {
+    window.__BRB__ = Object.assign(window.__BRB__ || {}, {
+      version: VERSION,
+      injectedAt: Date.now(),
+      href: location.href,
+    });
+    console.log('[BRB] 脚本已注入', location.href);
+  } catch (e) {
+    /* 页面可能冻结了 window，忽略 */
+  }
 
   /** B 站 2023 后的统一卡片容器；找不到时退化为不隐藏（宁可漏，不可误伤整页布局） */
   const CARD_SELECTORS = [
@@ -1561,8 +1581,12 @@ const WORDLISTS = {
    * ================================================================== */
 
   let observer = null;
+  let booted = false;
 
   function boot() {
+    if (booted) return;
+    booted = true;
+
     state = loadState();
     if (setsDirty) refreshSets();
     buildUI();
@@ -1592,7 +1616,7 @@ const WORDLISTS = {
     }, 60000);
 
     log('脚本已启动');
-    window.__BRB__ = {
+    window.__BRB__ = Object.assign(window.__BRB__ || {}, {
       version: VERSION,
       get state() {
         return state;
@@ -1604,13 +1628,15 @@ const WORDLISTS = {
       ingest,
       applyHide,
       refreshSets,
-    };
+    });
   }
 
   hookNetwork();
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', boot, { once: true });
+    // 兜底：个别环境下 DOMContentLoaded 不会触发（页面提前关闭文档、被 BFCache 恢复等）
+    setTimeout(boot, 5000);
   } else {
     boot();
   }
