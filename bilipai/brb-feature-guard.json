@@ -70,6 +70,23 @@
       "action": "hide"
     },
     {
+      "condition": {
+        "and": [
+          {
+            "field": "title",
+            "op": "regex",
+            "value": "^[^，,]{2,14}[，,][^。]{0,20}(?:他|她|全网|网友|老粉|评论区|弹幕)"
+          },
+          {
+            "field": "duration",
+            "op": "lt",
+            "value": 240
+          }
+        ]
+      },
+      "action": "hide"
+    },
+    {
       "field": "title",
       "op": "regex",
       "value": "神评|热评|合集|盘点|精选",

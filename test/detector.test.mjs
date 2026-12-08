@@ -13,6 +13,8 @@ import {
   accountAnomaly,
   decide,
   mergeSettings,
+  titleLeadOf,
+  peerShapeOf,
   DEFAULT_SETTINGS,
 } from '../shared/detector.mjs';
 

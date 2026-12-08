@@ -95,6 +95,21 @@ const R_FEATURE_CONTEXT = [
     },
     action: 'hide',
   },
+  {
+    id: 'peer-commentary',
+    why: '「某人，他/她…」结构 + 短视频：锐评/吐槽区逐条点评他人。长度限制用来区分影视解说（通常 5 分钟以上）',
+    condition: {
+      and: [
+        {
+          field: 'title',
+          op: 'regex',
+          value: '^[^，,]{2,14}[，,][^。]{0,20}(?:他|她|全网|网友|老粉|评论区|弹幕)',
+        },
+        { field: 'duration', op: 'lt', value: 240 },
+      ],
+    },
+    action: 'hide',
+  },
 ];
 
 /** 弱特征：只打标签或折叠，交给用户判断（防误杀） */

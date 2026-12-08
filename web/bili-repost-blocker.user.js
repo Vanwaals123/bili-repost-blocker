@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站搬运号自动屏蔽
 // @namespace    https://github.com/Vanwaals123/bili-repost-blocker
-// @version      1.0.1
+// @version      1.1.0
 // @description  自动识别并屏蔽专门搬运抖音/快手/小红书/知乎/贴吧内容的 UP 主；支持导出名单给 BiliPai 使用
 // @author       Vanwaals123
 // @homepageURL  https://github.com/Vanwaals123/bili-repost-blocker
@@ -21,7 +21,7 @@
 
 // 本文件由 tools/build.mjs 自动生成，请勿直接编辑。
 // 源文件：shared/detector.mjs + web/app.js
-// 构建时间：2026-12-08T07:23:06.808Z
+// 构建时间：2026-12-08T07:33:10.286Z
 
 
 /* global analyzeVideo, analyzeProfile, decide, normalizeVideo, clockToSec, stripHtml, mergeSettings, DEFAULT_SETTINGS */
@@ -171,6 +171,59 @@ const RE_TAG = [
  * 2. 默认权重与阈值
  * ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ *
+ * 2.5 「点评同行」维度（锐评区 / 吐槽区）
+ * ------------------------------------------------------------------ *
+ * 这类号的标题高度模式化：「<某个人的名字>，他/她<他身上发生的事>」。
+ * 单看一条分辨不出，但一个 UP 的几十条视频分别讲几十个不同的人，
+ * 就说明他在挨个点评别人——这是账号级结构证据，几乎不会误伤。
+ *
+ * 实测样本（子休狐，50 条）：标题 100% 是「专名，…」结构，
+ * 逗号前专名去重后 48 个（重复率仅 4%），50% 逗号后紧跟「他/她」。
+ */
+
+/** 前缀不像主体名：书名号/引号/数字开头，或本身就是功能词 */
+const RE_LEAD_BAD_START =
+  /^[《「『（(【\[\d\s]|^(?:关于|聊聊|说说|谈谈|如何|怎样|为什么|什么|这[个些]|那[个些]|当|如果|假如|因为|所以|但是|不过|而且|然后|今天|昨天|最近)/;
+/** 前缀是内容分类词而非某个人 */
+const RE_LEAD_NEUTRAL = /(?:教程|测评|攻略|开箱|评测|盘点|合集|推荐|排行|对比|实录|记录|解说|攻略|实况)$/;
+/** 逗号后紧跟第三人称（允许跨一个逗号，但不出分句太远） */
+const RE_AFTER_LEAD_PERSON = /^[^。！？!?]{0,12}(?:他|她)/;
+/** 逗号后出现人群指代（"全网都认识""网友怎么说"），常在后半句 */
+const RE_AFTER_LEAD_CROWD = /^[^。！？!?]{0,40}(?:全网|网友|老粉|粉丝|大家|评论区|弹幕|万人)/;
+
+/**
+ * 取出标题「逗号前的主体名」。不像专名（比如"关于这个""游戏教程"）返回 null。
+ * @param {string} title
+ * @returns {string|null}
+ */
+function titleLeadOf(title) {
+  const t = String(title || '').trim();
+  const m = t.match(/^([^，,：:]{2,14})[，,：:]/);
+  if (!m) return null;
+  const lead = m[1].trim();
+  if (!lead) return null;
+  if (RE_LEAD_BAD_START.test(lead)) return null;
+  if (RE_LEAD_NEUTRAL.test(lead)) return null;
+  // 必须是专名形态：中文/字母/数字/间隔号，不含书名号和其它标点
+  if (!/^[\u4e00-\u9fa5A-Za-z0-9·_\-\s]{2,14}$/.test(lead)) return null;
+  return lead;
+}
+
+/**
+ * 单条视频是否是「讲某个人」的标题结构。
+ * @returns {{lead:string, kind:'person'|'crowd'}|null}
+ */
+function peerShapeOf(title) {
+  const t = String(title || '');
+  const lead = titleLeadOf(t);
+  if (!lead) return null;
+  const rest = t.slice(t.indexOf(lead) + lead.length + 1);
+  if (RE_AFTER_LEAD_PERSON.test(rest)) return { lead, kind: 'person' };
+  if (RE_AFTER_LEAD_CROWD.test(rest)) return { lead, kind: 'crowd' };
+  return null;
+}
+
 const DEFAULT_WEIGHTS = {
   strongPlatform: 34,
   mediumPlatform: 18,
@@ -186,6 +239,10 @@ const DEFAULT_WEIGHTS = {
   desc: 16,
   durationTiny: 12, // <= 20s
   durationShort: 5, // <= 60s
+  /** 单条视频是「某人，他/她…」结构（只给中等权重，靠账号级聚合定案） */
+  peerShape: 20,
+  /** 账号级：逐条点评不同对象 */
+  peerCommentary: 34,
 };
 
 const DEFAULT_SETTINGS = {
@@ -199,6 +256,14 @@ const DEFAULT_SETTINGS = {
   bigUpFollowerGuard: 500_000,
   /** 观察视频数少于该值时，不做自动判定（证据不足） */
   minSamples: 2,
+  /** 是否启用「点评同行」识别（锐评区/吐槽区） */
+  detectPeerCommentary: true,
+  /** 识别到点评同行后是否直接判定屏蔽（关闭则只进待确认） */
+  blockPeerCommentary: true,
+  /** 点评同行判定所需最少样本数 */
+  peerMinSamples: 6,
+  /** 不同对象数 / 样本数 的最低比值 */
+  peerLeadSpread: 0.6,
   weights: { ...DEFAULT_WEIGHTS },
   /** 用户自定义追加 / 排除 */
   extraBlockKeywords: [],
@@ -352,6 +417,17 @@ function analyzeVideo(video, settings = DEFAULT_SETTINGS) {
   const tagHit = v.tags.find((t) => RE_TAG.some((r) => r.test(t)));
   if (tagHit) add('tag', '视频标签含搬运标记', w.tagRepost, tagHit);
 
+  /* ---- 点评同行（单条证据，需账号级聚合才定案） ---- */
+  const peerShape = peerShapeOf(title);
+  if (peerShape) {
+    add(
+      'peer.shape',
+      '标题为「某人，他/她…」人物评述结构',
+      w.peerShape,
+      `${peerShape.lead} → ${peerShape.kind === 'person' ? '他/她' : '人群指代'}`
+    );
+  }
+
   /* ---- 时长 ---- */
   if (v.durationSec > 0 && v.durationSec <= 20) {
     add('duration.tiny', '超短时长（≤20s）', w.durationTiny, `${v.durationSec}s`);
@@ -437,6 +513,23 @@ function analyzeProfile(profile = {}, settings = DEFAULT_SETTINGS) {
   const anomaly = accountAnomaly(profile.upStats || {});
   const nameHits = countMatches(profile.name || '', RE_UP_NAME_NOISE);
 
+  /* ---- 点评同行：标题前缀是不是在挨个换人 ---- */
+  const leadSet = new Set();
+  let peerShapes = 0;
+  for (const [, v] of videos) {
+    const t = (v && v.title) || '';
+    const lead = titleLeadOf(t);
+    if (lead) leadSet.add(lead);
+    if (peerShapeOf(t)) peerShapes += 1;
+  }
+  const leadSpread = seen > 0 ? leadSet.size / seen : 0;
+  const peerCommentary =
+    settings.detectPeerCommentary !== false &&
+    seen >= (settings.peerMinSamples || 6) &&
+    leadSet.size >= 5 &&
+    leadSpread >= (settings.peerLeadSpread || 0.6) &&
+    peerShapes >= 2;
+
   /* ---- hardGate：证据不足不判 ---- */
   let gate = false;
   let gateReason = '';
@@ -452,6 +545,9 @@ function analyzeProfile(profile = {}, settings = DEFAULT_SETTINGS) {
   } else if (hitVideos === 1 && seen >= 4 && density >= 0.5) {
     gate = true;
     gateReason = `4 条以上样本中半数以上为搬运`;
+  } else if (peerCommentary) {
+    gate = true;
+    gateReason = `${seen} 条视频分别讲 ${leadSet.size} 个不同对象`;
   } else {
     gateReason = hitVideos === 0 ? '未发现搬运视频' : '证据不足（仅 1 条）';
   }
@@ -472,6 +568,17 @@ function analyzeProfile(profile = {}, settings = DEFAULT_SETTINGS) {
   score += densityPart;
   if (densityPart) reasons.push({ id: 'density', label: `搬运密度 ${(density * 100).toFixed(0)}%`, weight: densityPart });
 
+  if (peerCommentary) {
+    score += w.peerCommentary;
+    const picked = [...leadSet].slice(0, 6).join('、');
+    reasons.push({
+      id: 'peer',
+      label: `${seen} 条视频讲了 ${leadSet.size} 个不同对象`,
+      weight: w.peerCommentary,
+      detail: leadSet.size > 6 ? `${picked} 等` : picked,
+    });
+  }
+
   if (sigHit) {
     score += w.signature;
     reasons.push({ id: 'signature', label: '签名含搬运/免责声明', weight: w.signature });
@@ -486,7 +593,8 @@ function analyzeProfile(profile = {}, settings = DEFAULT_SETTINGS) {
   }
 
   /* ---- 原创反证 ---- */
-  const origCount = videos.filter(([, v]) => (v?.originalDefense || 0) > 0).length;
+  // 网页端存储用的是 orig:1，兼容两种字段名
+  const origCount = videos.filter(([, v]) => (v?.originalDefense ?? v?.orig ?? 0) > 0).length;
   if (origCount >= 2) {
     score -= 15;
     reasons.push({ id: 'original', label: `${origCount} 条视频含原创声明`, weight: -15 });
@@ -500,7 +608,11 @@ function analyzeProfile(profile = {}, settings = DEFAULT_SETTINGS) {
     gate,
     gateReason,
     reasons,
-    stats: { sigHit, anomaly: anomaly.reasons, nameHits },
+    peerCommentary,
+    peerLeads: leadSet.size,
+    peerShapes,
+    leadSpread,
+    stats: { sigHit, anomaly: anomaly.reasons, nameHits, peerLeads: leadSet.size, leadSpread },
   };
 }
 
@@ -529,6 +641,30 @@ function decide(profile = {}, settings = DEFAULT_SETTINGS) {
 
   if (!analysis.gate) {
     return { ...analysis, verdict: 'ignore', protected: false, note: analysis.gateReason };
+  }
+
+  // 点评同行：一个号几十条视频分别讲几十个不同的人，是结构证据而非模糊匹配。
+  // 但纯看标题分不清「锐评 UP 主」和「影视解说」（后者也是一条讲一个角色），
+  // 所以默认只进待确认；只有当账号本身还有产量/粉丝异常时才直接拉黑。
+  if (
+    analysis.peerCommentary &&
+    settings.blockPeerCommentary !== false &&
+    analysis.seen >= (settings.peerMinSamples || 6)
+  ) {
+    const strong =
+      settings.blockPeerCommentary === 'always' || (analysis.stats.anomaly || []).length > 0;
+    if (strong) {
+      if (isProtectedBigUp(profile, settings)) {
+        return { ...analysis, verdict: 'review', protected: true, note: '已认证大 UP，仅标记不自动拉黑' };
+      }
+      return { ...analysis, verdict: 'block', protected: false, note: '逐条点评不同对象（锐评/吐槽号）' };
+    }
+    return {
+      ...analysis,
+      verdict: 'review',
+      protected: false,
+      note: '标题逐条点评不同对象，疑似锐评/吐槽号，等待确认',
+    };
   }
 
   if (analysis.score >= settings.blockThreshold) {
@@ -562,7 +698,7 @@ const WORDLISTS = {
    * ================================================================== */
 
   const LS_KEY = 'brb:v1';
-  const VERSION = '1.0.1';
+  const VERSION = '1.1.0';
   const OWN = 'brb';
 
   /* 早期标记：document-start 一进来就写，用来判断脚本到底有没有被注入。

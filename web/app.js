@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站搬运号自动屏蔽
 // @namespace    https://github.com/Vanwaals123/bili-repost-blocker
-// @version      1.0.1
+// @version      1.1.0
 // @description  自动识别并屏蔽专门搬运抖音/快手/小红书/知乎/贴吧内容的 UP 主；支持导出名单给 BiliPai 使用
 // @author       Vanwaals123
 // @homepageURL  https://github.com/Vanwaals123/bili-repost-blocker
@@ -34,7 +34,7 @@
    * ================================================================== */
 
   const LS_KEY = 'brb:v1';
-  const VERSION = '1.0.1';
+  const VERSION = '1.1.0';
   const OWN = 'brb';
 
   /* 早期标记：document-start 一进来就写，用来判断脚本到底有没有被注入。
