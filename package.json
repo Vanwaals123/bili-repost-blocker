@@ -1,6 +1,6 @@
 {
   "name": "bili-repost-blocker",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "description": "识别并屏蔽搬运抖音/贴吧/小红书/知乎内容的 B站 UP 主：网页端油猴脚本 + BiliPai 规则插件",
   "scripts": {

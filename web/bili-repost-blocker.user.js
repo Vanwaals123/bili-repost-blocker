@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         B站搬运号自动屏蔽
 // @namespace    https://github.com/Vanwaals123/bili-repost-blocker
-// @version      1.1.0
+// @version      1.2.0
 // @description  自动识别并屏蔽专门搬运抖音/快手/小红书/知乎/贴吧内容的 UP 主；支持导出名单给 BiliPai 使用
 // @author       Vanwaals123
 // @homepageURL  https://github.com/Vanwaals123/bili-repost-blocker
@@ -21,7 +21,7 @@
 
 // 本文件由 tools/build.mjs 自动生成，请勿直接编辑。
 // 源文件：shared/detector.mjs + web/app.js
-// 构建时间：2026-12-08T07:33:10.286Z
+// 构建时间：2026-12-08T07:40:32.258Z
 
 
 /* global analyzeVideo, analyzeProfile, decide, normalizeVideo, clockToSec, stripHtml, mergeSettings, DEFAULT_SETTINGS */
@@ -184,7 +184,7 @@ const RE_TAG = [
 
 /** 前缀不像主体名：书名号/引号/数字开头，或本身就是功能词 */
 const RE_LEAD_BAD_START =
-  /^[《「『（(【\[\d\s]|^(?:关于|聊聊|说说|谈谈|如何|怎样|为什么|什么|这[个些]|那[个些]|当|如果|假如|因为|所以|但是|不过|而且|然后|今天|昨天|最近)/;
+  /^[《「『（(【\[\d\s]|^(?:关于|聊聊|说说|谈谈|如何|怎样|为什么|什么|这[个些]|那[个些]|当|如果|假如|因为|所以|但是|不过|而且|然后|今天|昨天|最近|b站|B站|bilibili|抖音|快手|小红书|知乎|贴吧|微博)/;
 /** 前缀是内容分类词而非某个人 */
 const RE_LEAD_NEUTRAL = /(?:教程|测评|攻略|开箱|评测|盘点|合集|推荐|排行|对比|实录|记录|解说|攻略|实况)$/;
 /** 逗号后紧跟第三人称（允许跨一个逗号，但不出分句太远） */
@@ -264,6 +264,17 @@ const DEFAULT_SETTINGS = {
   peerMinSamples: 6,
   /** 不同对象数 / 样本数 的最低比值 */
   peerLeadSpread: 0.6,
+  /**
+   * 首页推荐一次只给一个 UP 一两条视频，靠自然累积永远凑不够样本。
+   * 打开后对「已有疑点但样本不足」的 UP 主动拉一次空间投稿列表补证据。
+   */
+  autoProbe: true,
+  /** 每分钟最多拉几次投稿列表（防触发风控） */
+  maxProbePerMinute: 4,
+  /** 一次拉多少条投稿 */
+  probeBatch: 50,
+  /** 同一个 UP 多久之内不重复拉（毫秒） */
+  probeRepeatMs: 6 * 3600e3,
   weights: { ...DEFAULT_WEIGHTS },
   /** 用户自定义追加 / 排除 */
   extraBlockKeywords: [],
@@ -698,7 +709,7 @@ const WORDLISTS = {
    * ================================================================== */
 
   const LS_KEY = 'brb:v1';
-  const VERSION = '1.1.0';
+  const VERSION = '1.2.0';
   const OWN = 'brb';
 
   /* 早期标记：document-start 一进来就写，用来判断脚本到底有没有被注入。
@@ -733,7 +744,7 @@ const WORDLISTS = {
       autoBlock: false, // 是否自动调用官方拉黑接口（默认关闭，只做本地隐藏）
       mode: 'hide', // hide | blur | off
       hideReview: false, // 是否连"待确认"一起隐藏
-      maxInfoPerRound: 6, // 每次页面加载最多补全几个 UP 的资料
+      maxInfoPerRound: 12, // 每分钟最多补全几个 UP 的资料（时间窗限流）
       ...DEFAULT_SETTINGS,
     },
     profiles: {},
@@ -942,11 +953,26 @@ const WORDLISTS = {
       scheduleApply();
     }
 
-    // 证据不足时补全 UP 主资料，能显著提高判断准确率
+    // 每个号都补一次资料：账号结构异常（高产低粉）本身就是判断搬运的关键证据。
+    // 只看视频内容的话，子休狐这种「单条视频毫无特征」的号会被一直放行。
     const needInfo =
-      (d.verdict === 'review' || d.verdict === 'block' || d.hitVideos >= 1) &&
-      (!p.upStats || !p.upStats.fetchedAt || Date.now() - p.upStats.fetchedAt > 7 * 864e5);
+      !p.upStats || !p.upStats.fetchedAt || Date.now() - p.upStats.fetchedAt > 7 * 864e5;
     if (needInfo) enqueueInfo(p.mid);
+
+    // 样本不足但有疑点：主动拉一次投稿列表补齐。
+    // 只看当前这一两条永远判不出来——首页不会连着推同一个 UP。
+    const seen = Object.keys(p.videos).length;
+    const peerMin = Number(state.settings.peerMinSamples || 6);
+    if (d.verdict !== 'block' && seen < peerMin) {
+      const st = d.stats || {};
+      const anom = st.anomaly || [];
+      const archive = Number((p.upStats && p.upStats.archive) || 0);
+      const suspicious =
+        (d.peerShapes || 0) >= 1 ||
+        ((st.peerLeads || 0) >= 3 && (st.leadSpread || 0) >= 0.5) ||
+        (anom.length > 0 && archive >= 100);
+      if (suspicious) enqueueProbe(p.mid);
+    }
   }
 
   /* ================================================================== *
@@ -1081,13 +1107,34 @@ const WORDLISTS = {
 
   const infoQueue = new Set();
   let infoRunning = false;
-  let infoBatchCount = 0;
+  let infoWindowAt = 0;
+  let infoQuota = 0;
+
+  /**
+   * 资料补全走时间窗限流。
+   * 旧实现用累加计数器且从不重置，跑满一次配额后整个页面生命周期都不再补资料，
+   * 导致大量 UP 永远没有 upStats，账号结构异常这条判断线形同虚设。
+   */
+  function infoBudget() {
+    const perMin = Number((state && state.settings.maxInfoPerRound) || 12);
+    const now = Date.now();
+    if (now - infoWindowAt > 60e3) {
+      infoWindowAt = now;
+      infoQuota = perMin;
+    }
+    return infoQuota;
+  }
 
   function enqueueInfo(mid) {
     if (!mid || infoQueue.has(mid)) return;
-    if (infoBatchCount >= state.settings.maxInfoPerRound) return;
+    if (infoQueue.size > 500) return; // 队列兜底，防止长期挂机无限增长
+    const p = state.profiles[mid];
+    if (!p) return;
+    // 七天内的资料不重复拉
+    if (p.upStats && p.upStats.fetchedAt && Date.now() - p.upStats.fetchedAt < 7 * 864e5) return;
     infoQueue.add(mid);
-    drainInfo();
+    // 配额用完时先排队，交给定时器在下一个时间窗消化
+    if (infoBudget() > 0) drainInfo();
   }
 
   async function fetchCard(mid) {
@@ -1118,10 +1165,10 @@ const WORDLISTS = {
     if (infoRunning || !state) return;
     infoRunning = true;
     try {
-      while (infoQueue.size && infoBatchCount < state.settings.maxInfoPerRound) {
+      while (infoQueue.size && infoBudget() > 0) {
         const mid = infoQueue.values().next().value;
         infoQueue.delete(mid);
-        infoBatchCount++;
+        infoQuota--;
         const p = state.profiles[mid];
         if (!p) continue;
         await sleep(jitter(350, 900));
@@ -1135,6 +1182,106 @@ const WORDLISTS = {
     } finally {
       infoRunning = false;
       save();
+      scheduleApply();
+    }
+  }
+
+  /* ================================================================== *
+   * 5b. 投稿探针
+   * 首页推荐一次只推同一个 UP 一两条，靠自然累积永远凑不够样本。
+   * 对「已有疑点但样本不足」的号主动拉一次投稿列表，补够证据再判。
+   * ================================================================== */
+
+  const probeQueue = new Set();
+  let probeRunning = false;
+  let probeWindowAt = 0;
+  let probeQuota = 0;
+
+  function probeBudget() {
+    const perMin = Number((state && state.settings.maxProbePerMinute) || 4);
+    const now = Date.now();
+    if (now - probeWindowAt > 60e3) {
+      probeWindowAt = now;
+      probeQuota = perMin;
+    }
+    return probeQuota;
+  }
+
+  function enqueueProbe(mid) {
+    if (!mid || !state || state.settings.autoProbe === false) return;
+    if (probeQueue.has(mid)) return;
+    const p = state.profiles[mid];
+    if (!p) return;
+    const gap = Number(state.settings.probeRepeatMs || 6 * 36e5);
+    if (p.probedAt && Date.now() - p.probedAt < gap) return;
+    if (probeQueue.size > 300) return;
+    probeQueue.add(mid);
+    if (probeBudget() > 0) drainProbe();
+  }
+
+  /** 拉某个 UP 的投稿列表（免 WBI，返回 vlist） */
+  async function fetchArchive(mid, ps) {
+    try {
+      const r = await fetch(
+        `https://api.bilibili.com/x/space/arc/search?mid=${mid}&ps=${ps}&pn=1&order=pubdate`,
+        { credentials: 'include' }
+      );
+      const j = await r.json();
+      if (!j || j.code !== 0 || !j.data || !j.data.list) return null;
+      const vlist = j.data.list.vlist;
+      return Array.isArray(vlist) ? vlist : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  async function drainProbe() {
+    if (probeRunning || !state) return;
+    probeRunning = true;
+    try {
+      while (probeQueue.size && probeBudget() > 0) {
+        const mid = probeQueue.values().next().value;
+        probeQueue.delete(mid);
+        const p = state.profiles[mid];
+        if (!p) continue;
+        const gap = Number(state.settings.probeRepeatMs || 6 * 36e5);
+        if (p.probedAt && Date.now() - p.probedAt < gap) continue;
+
+        probeQuota--;
+        p.probedAt = Date.now();
+        await sleep(jitter(700, 1500));
+
+        const list = await fetchArchive(mid, Number(state.settings.probeBatch || 50));
+        if (!list || !list.length) {
+          p.probeFail = (p.probeFail || 0) + 1;
+          save();
+          continue;
+        }
+        p.probeFail = 0;
+
+        const before = Object.keys(p.videos).length;
+        for (const it of list) {
+          if (!it || !it.title) continue;
+          ingest(
+            {
+              bvid: it.bvid,
+              aid: it.aid,
+              title: it.title,
+              length: it.length, // 空间接口是 "01:45" 字符串，交给 clockToSec
+              tname: it.tname || '',
+              owner: { mid: p.mid, name: p.name },
+              stat: { view: it.play },
+            },
+            'probe'
+          );
+        }
+        const after = Object.keys(p.videos).length;
+        p.probeCount = (p.probeCount || 0) + Math.max(0, after - before);
+        reevaluate(p);
+        save();
+      }
+    } finally {
+      probeRunning = false;
       scheduleApply();
     }
   }
@@ -1450,11 +1597,12 @@ const WORDLISTS = {
     const profs = Object.values(state.profiles);
     const blocked = profs.filter((p) => p.verdict === 'block').length;
     const review = profs.filter((p) => p.verdict === 'review').length;
+    const probed = profs.filter((p) => p.probedAt).length;
     return `<div class="stats">
       <div class="stat"><b>${profs.length}</b><span>已记录 UP</span></div>
+      <div class="stat"><b>${probed}</b><span>已查投稿</span></div>
       <div class="stat"><b>${blocked}</b><span>已屏蔽</span></div>
       <div class="stat"><b>${review}</b><span>待确认</span></div>
-      <div class="stat"><b>${state.stats.hidden || 0}</b><span>隐藏次数</span></div>
     </div>`;
   }
 
@@ -1521,8 +1669,10 @@ const WORDLISTS = {
         <input type="number" min="20" max="95" step="1" data-set="blockThreshold" value="${s.blockThreshold}"></div>
       <div class="srow"><label>待确认阈值<small>（默认 34）</small></label>
         <input type="number" min="10" max="90" step="1" data-set="reviewThreshold" value="${s.reviewThreshold}"></div>
-      <div class="srow"><label>每页补全资料数<small>越小越不容易触发风控</small></label>
-        <input type="number" min="0" max="20" step="1" data-set="maxInfoPerRound" value="${s.maxInfoPerRound}"></div>
+      <div class="srow"><label>每分钟补全资料数<small>越小越不容易触发风控</small></label>
+        <input type="number" min="0" max="40" step="1" data-set="maxInfoPerRound" value="${s.maxInfoPerRound}"></div>
+      <div class="srow"><label>主动查投稿列表<small>样本不足时去拉该 UP 的投稿，补齐证据再判定</small></label>
+        <input type="checkbox" data-set="autoProbe" ${s.autoProbe !== false ? 'checked' : ''}></div>
       <div class="warn">判定只读取本机已加载的公开数据，不上传任何信息。默认不修改你的 B 站黑名单；开启"自动调用官方拉黑"后，才会对你判定为搬运号的 UP 执行拉黑（可在「已屏蔽」里撤销）。</div>
       <div style="margin-top:10px;font-size:11px;color:#9499a0;line-height:1.7">
         记录：${Object.keys(state.profiles).length} 个 UP / ${state.log.slice(0, 3).map((l) => esc(l.m)).join('；') || '暂无'}
@@ -1604,7 +1754,8 @@ const WORDLISTS = {
         copyMids();
       } else if (act === 'rescan') {
         document.querySelectorAll(CARD_SEL).forEach((c) => (c.__brbMid = undefined));
-        infoBatchCount = 0;
+        infoWindowAt = 0; // 重置配额窗口，重新扫描时立刻补资料
+        probeWindowAt = 0;
         applyHide();
         renderPanel();
       } else if (act === 'undoall') {
@@ -1745,11 +1896,25 @@ const WORDLISTS = {
       scheduleApply();
     }, 8000);
 
-    // 补全配额每分钟重置，长时间挂页面时能持续纠偏
+    // 配额每分钟重置，长时间挂页面时能持续补资料 / 查投稿
     setInterval(() => {
-      infoBatchCount = 0;
       drainInfo();
+      drainProbe();
     }, 60000);
+
+    // 启动后把已记录的历史 UP 重新过一遍：
+    // 升级前存下的画像可能从没拉过资料，不重跑的话它们永远不会被判。
+    setTimeout(() => {
+      try {
+        let n = 0;
+        for (const p of Object.values(state.profiles || {})) {
+          if (p.manualIgnore) continue;
+          reevaluate(p);
+          n++;
+        }
+        if (n) log(`已重新评估 ${n} 个历史 UP`);
+      } catch (e) {}
+    }, 3000);
 
     log('脚本已启动');
     window.__BRB__ = Object.assign(window.__BRB__ || {}, {

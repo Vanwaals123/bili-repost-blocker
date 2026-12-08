@@ -142,7 +142,7 @@ describe('构建产物冒烟测试', () => {
   test('脚本能在最小 DOM 环境中完成初始化', () => {
     const ctx = loadScript();
     assert.ok(ctx.__BRB__, '应挂载 window.__BRB__ 调试入口');
-    assert.equal(ctx.__BRB__.version, '1.1.0');
+    assert.equal(ctx.__BRB__.version, '1.2.0');
     assert.ok(ctx.__BRB__.state, '应完成 state 初始化');
     assert.equal(ctx.__BRB__.state.settings.enabled, true);
   });
