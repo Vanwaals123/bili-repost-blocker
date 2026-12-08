@@ -1,0 +1,127 @@
+{
+  "bpxVersion": 1,
+  "id": "community.local.brb-feature-guard",
+  "name": "搬运号过滤·隐藏档",
+  "version": "1.0.0",
+  "description": "自动屏蔽搬运抖音/贴吧/小红书/知乎内容的 UP 主：标题出现源头账号、平台名词与搬运语境共现、超短视频带平台词时直接隐藏，其余可疑内容折叠或打标签。",
+  "license": "MIT",
+  "licenseNote": "仅供个人过滤信息流使用，不分发任何被搬运内容。",
+  "author": {
+    "name": "bili-repost-blocker",
+    "biliMid": "",
+    "github": "",
+    "bio": "识别并屏蔽搬运抖音/贴吧/小红书/知乎内容的 UP 主"
+  },
+  "mounts": [
+    {
+      "slot": "feed.pipe",
+      "id": "brb-feature-guard",
+      "title": "搬运号过滤·隐藏档"
+    }
+  ],
+  "rules": [
+    {
+      "condition": {
+        "field": "title",
+        "op": "regex",
+        "value": "抖音号|抖音ID|抖音账号|dy号|快手号"
+      },
+      "action": "hide"
+    },
+    {
+      "condition": {
+        "field": "title",
+        "op": "regex",
+        "value": "\\s@[A-Za-z0-9_.\\u4e00-\\u9fa5]{2,20}\\s*$"
+      },
+      "action": "hide"
+    },
+    {
+      "condition": {
+        "and": [
+          {
+            "field": "title",
+            "op": "regex",
+            "value": "抖音|快手|小红书|贴吧|知乎"
+          },
+          {
+            "field": "title",
+            "op": "regex",
+            "value": "神评|热评|合集|精选|盘点|搬运|网友|评论区|吧友|高赞|热榜|投稿|爆笑|名场面|沙雕"
+          }
+        ]
+      },
+      "action": "hide"
+    },
+    {
+      "condition": {
+        "and": [
+          {
+            "field": "title",
+            "op": "regex",
+            "value": "贴吧|知乎|小红书"
+          },
+          {
+            "field": "title",
+            "op": "regex",
+            "value": "帖子|提问|回答|评论|吧友|网友|楼主|高赞"
+          }
+        ]
+      },
+      "action": "hide"
+    },
+    {
+      "condition": {
+        "and": [
+          {
+            "field": "duration",
+            "op": "le",
+            "value": 20
+          },
+          {
+            "field": "title",
+            "op": "regex",
+            "value": "抖音|快手|小红书|贴吧|知乎"
+          }
+        ]
+      },
+      "action": "hide"
+    },
+    {
+      "condition": {
+        "field": "title",
+        "op": "regex",
+        "value": "神评|热评|合集|盘点|精选"
+      },
+      "action": "fold",
+      "groupLabel": "可能是搬运集锦"
+    },
+    {
+      "condition": {
+        "field": "owner.name",
+        "op": "regex",
+        "value": "搬运|解说|精选|合集|盘点|每日更新"
+      },
+      "action": "badge",
+      "text": "搬运号候选"
+    },
+    {
+      "condition": {
+        "and": [
+          {
+            "field": "duration",
+            "op": "lt",
+            "value": 25
+          },
+          {
+            "field": "stat.like",
+            "op": "lt",
+            "value": 20
+          }
+        ]
+      },
+      "action": "fold",
+      "groupLabel": "低互动超短视频"
+    }
+  ]
+}
